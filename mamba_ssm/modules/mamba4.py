@@ -106,6 +106,15 @@ class Mamba4(nn.Module):
             self.mimo_x = nn.Parameter(mimo_x_init_weights, requires_grad=True)
             self.mimo_z = nn.Parameter(mimo_z_init_weights, requires_grad=True)
             self.mimo_o = nn.Parameter(mimo_o_init_weights, requires_grad=True)
+            
+            # Phase 3: Dynamic Rank MIMO Router
+            self.rank_router = nn.Linear(self.d_model, self.mimo_rank, bias=True, **factory_kwargs)
+            with torch.no_grad():
+                # Bias so Rank 1 is highly favored initially, fading off for higher ranks
+                bias_init = torch.tensor([1.0, 0.0, -1.0, -2.0][:self.mimo_rank], device=device, dtype=dtype)
+                if bias_init.size(0) < self.mimo_rank:
+                    bias_init = torch.cat([bias_init, torch.full((self.mimo_rank - bias_init.size(0),), -3.0, device=device, dtype=dtype)])
+                self.rank_router.bias.copy_(bias_init)
     
         # D "skip" parameter
         self.D = nn.Parameter(torch.ones(self.nheads, device=device))
@@ -115,6 +124,10 @@ class Mamba4(nn.Module):
         self.gr_rank = 16 
         self.gr_proj = nn.Linear(self.d_state, self.gr_rank, bias=False, **factory_kwargs)
         self.gr_upscale = nn.Linear(self.gr_rank, self.nheads, bias=False, **factory_kwargs)
+
+        # Mamba4 Phase 4: Learnable Rotary Synthesis
+        self.rope_scale = nn.Parameter(torch.ones(self.nheads, device=device))
+        self.rope_scale._no_weight_decay = True
 
         if self.is_outproj_norm:
             self.norm = RMSNormGated(
@@ -177,6 +190,8 @@ class Mamba4(nn.Module):
 
         # Compute angle
         angles = angles.unsqueeze(-2).expand(-1, -1, self.nheads, -1) # (B, L, N, S)
+        # Apply Learnable Rotary Synthesis
+        angles = angles * self.rope_scale.view(1, 1, self.nheads, 1)
 
         # Apply RMS Norm on B and C
         B = self.B_norm(B)
@@ -184,6 +199,11 @@ class Mamba4(nn.Module):
         
         # Apply Mamba-3 kernel
         if self.is_mimo:
+            # Phase 3: Route Ranks
+            router_logits = self.rank_router(u) # (B, L, R)
+            rank_probs = F.softmax(router_logits, dim=-1)
+            active_rank = torch.argmax(rank_probs, dim=-1).to(torch.int32) + 1 # (B, L)
+            
             angles = angle_dt(angles, DT.transpose(-1, -2)) # (B, L, N, S)
             y = mamba4_mimo_combined(
                 Q=C,
@@ -200,6 +220,7 @@ class Mamba4(nn.Module):
                 Angles=angles,
                 D=self.D,
                 Z=z if not self.is_outproj_norm else None,
+                ACTIVE_RANK=active_rank,
                 GR_PROJ=self.gr_proj.weight,
                 GR_UPSCALE=self.gr_upscale.weight,
                 chunk_size=self.chunk_size,
@@ -273,6 +294,7 @@ class Mamba4(nn.Module):
         z = rearrange(z, "b (h p) -> b h p", p=self.headdim)
 
         angles = angle_proj.unsqueeze(-2).expand(-1, self.nheads, -1)
+        angles = angles * self.rope_scale.view(1, self.nheads, 1)
 
         return DT, B, C, x, z, trap, _A, angles
 

@@ -41,6 +41,7 @@ class _Mamba4Function(torch.autograd.Function):
         Angles: Tensor,
         D: Tensor,
         Z: Tensor,
+        ACTIVE_RANK: Tensor,
         GR_PROJ: Tensor,
         GR_UPSCALE: Tensor,
         chunk_size: int,
@@ -52,10 +53,10 @@ class _Mamba4Function(torch.autograd.Function):
         ctx.chunk_size = chunk_size
         ctx.rotary_dim_divisor = rotary_dim_divisor
         ctx.dtype = dtype
-        (Q, K, V, ADT, DT, Trap, Q_bias, K_bias, MIMO_V, MIMO_Z, MIMO_Out, Angles, D, Z, GR_PROJ, GR_UPSCALE) = tuple(
+        (Q, K, V, ADT, DT, Trap, Q_bias, K_bias, MIMO_V, MIMO_Z, MIMO_Out, Angles, D, Z, ACTIVE_RANK, GR_PROJ, GR_UPSCALE) = tuple(
             t.contiguous() if t is not None else None
             for t in (
-                Q, K, V, ADT, DT, Trap, Q_bias, K_bias, MIMO_V, MIMO_Z, MIMO_Out, Angles, D, Z, GR_PROJ, GR_UPSCALE,
+                Q, K, V, ADT, DT, Trap, Q_bias, K_bias, MIMO_V, MIMO_Z, MIMO_Out, Angles, D, Z, ACTIVE_RANK, GR_PROJ, GR_UPSCALE,
             )
         )
 
@@ -64,7 +65,7 @@ class _Mamba4Function(torch.autograd.Function):
             Q, K, V, Q_bias, K_bias, MIMO_V, MIMO_Out,
             Z, D, MIMO_Z, Angles,
             DA_CS, DA_CS_REV, DT, Trap, Segsum, ADT,
-            GR_PROJ, GR_UPSCALE,
+            ACTIVE_RANK, GR_PROJ, GR_UPSCALE,
             return_state=return_state,
             chunk_size=chunk_size, rotary_dim_divisor=rotary_dim_divisor,
             dtype=dtype,
@@ -169,6 +170,7 @@ def mamba4_mimo(
     Angles: Tensor,
     D: Tensor,
     Z: Tensor,
+    ACTIVE_RANK: Tensor,
     GR_PROJ: Tensor,
     GR_UPSCALE: Tensor,
     chunk_size: int,
@@ -249,6 +251,7 @@ def mamba4_mimo(
         Angles,
         D,
         Z,
+        ACTIVE_RANK,
         GR_PROJ,
         GR_UPSCALE,
         chunk_size,

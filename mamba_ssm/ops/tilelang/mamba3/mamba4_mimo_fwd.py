@@ -88,6 +88,7 @@ def mamba4_mimo_fwd(
             TRAP: T.Tensor([B, H, S], dtype), # type: ignore
             SEGSUM: T.Tensor([B, H, nchunks, chunk_size, chunk_size], T.float32), # type: ignore
             ADT: T.Tensor([B, H, S], T.float32), # type: ignore
+            ACTIVE_RANK: T.Tensor([B, S], T.int32), # type: ignore
             FINAL_STATE: T.Tensor([B, H, N, P], T.float32),  # type: ignore
             FINAL_K: T.Tensor([B, R, H, N], dtype),  # type: ignore
             GR_PROJ: T.Tensor([16, N], T.float32), # type: ignore
@@ -229,24 +230,28 @@ def mamba4_mimo_fwd(
                 T.copy(trap_scale_frag, trap_scale_shared)
 
                 # --- Up-Project V and Prepare Biased Q/K ---
+                # Phase 3 Rank Sparse Masking
+                active_rank_frag = T.alloc_fragment([chunk_size], T.int32)
+                T.copy(ACTIVE_RANK[i_b, chunk_start:chunk_start+chunk_size], active_rank_frag)
+                
                 PsiV_frag = T.alloc_fragment([chunk_size, R, P], dtype)
                 for cs, p in T.Parallel(chunk_size, P):
                     v_shared[cs, p] = V[i_b, chunk_start+cs, i_h, p]
                 for cs, r, p in T.Parallel(chunk_size, R, P):
-                    PsiV_frag[cs, r, p] = v_shared[cs, p] * Psi_frag[r, p]
+                    PsiV_frag[cs, r, p] = T.if_then_else(r < active_rank_frag[cs], v_shared[cs, p] * Psi_frag[r, p], 0.0)
                 PsiV_reshaped_frag = T.view(PsiV_frag, shape=[fused_chunk_size, P])
                 T.copy(PsiV_reshaped_frag, PsiV_shared)
 
                 q_frag = T.alloc_fragment([chunk_size, R, N], dtype)
                 T.copy(Q[i_b, chunk_start:chunk_start+chunk_size, :, i_h_qk, :], q_frag)
                 for cs, r, n in T.Parallel(chunk_size, R, N):
-                    q_frag[cs, r, n] += q_bias_frag[r, n]
+                    q_frag[cs, r, n] = T.if_then_else(r < active_rank_frag[cs], q_frag[cs, r, n] + q_bias_frag[r, n], 0.0)
                 T.copy(T.view(q_frag, shape=[fused_chunk_size, N]), q_shared)
 
                 k_frag = T.alloc_fragment([chunk_size, R, N], dtype)
                 T.copy(K[i_b, chunk_start:chunk_start+chunk_size, :, i_h_qk, :], k_frag)
                 for cs, r, n in T.Parallel(chunk_size, R, N):
-                    k_frag[cs, r, n] += k_bias_frag[r, n]
+                    k_frag[cs, r, n] = T.if_then_else(r < active_rank_frag[cs], k_frag[cs, r, n] + k_bias_frag[r, n], 0.0)
                 T.copy(T.view(k_frag, shape=[fused_chunk_size, N]), k_shared)
 
                 # --- Cache Diagonal qk_dot Path ---
@@ -452,6 +457,7 @@ def mamba4_mimo_forward(q, k, v,
                        trap,
                        segsum,
                        adt,
+                       active_rank,
                        gr_proj,
                        gr_upscale,
                        chunk_size, rotary_dim_divisor, dtype, 
@@ -502,6 +508,7 @@ def mamba4_mimo_forward(q, k, v,
             trap,
             segsum,
             adt,
+            active_rank,
             h,
             k_final,
             gr_proj,
